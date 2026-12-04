@@ -1,7 +1,15 @@
 const API=String(document.body.dataset.apiUrl||"").replace(/\/$/,"");
 let mode="simple",riskChart=null,lastResult=null,lastPayload=null,lastMode="simple",chatHistory=[],chatStorageKey=null;
 const $=id=>document.getElementById(id);
-const token=()=>localStorage.getItem("token");
+const token=()=>{
+ const current=sessionStorage.getItem("token");
+ if(current)return current;
+ const legacy=localStorage.getItem("token");
+ if(legacy){sessionStorage.setItem("token",legacy);localStorage.removeItem("token");return legacy}
+ return null;
+};
+function setToken(value){sessionStorage.setItem("token",value);localStorage.removeItem("token")}
+function clearToken(){sessionStorage.removeItem("token");localStorage.removeItem("token")}
 
 function jsonHeaders(auth=true){const h={"Content-Type":"application/json"};if(auth&&token())h.Authorization="Bearer "+token();return h}
 function toast(message){const el=$("toast");el.textContent=message;el.classList.remove("hidden");el.classList.add("show");clearTimeout(window.__toast);window.__toast=setTimeout(()=>el.classList.add("hidden"),2800)}
@@ -13,7 +21,7 @@ async function api(path,options={}){
   const res=await fetch(API+path,{...fetchOptions,signal:signal||controller.signal});
   let data={};try{data=await res.json()}catch{}
   const authEndpoint=path==="/login"||path==="/register";
-  if(res.status===401&&!authEndpoint&&token()){localStorage.removeItem("token");showLogin();throw Error("Session expired. Please log in again")}
+  if(res.status===401&&!authEndpoint&&token()){clearToken();showLogin();throw Error("Session expired. Please log in again")}
   if(!res.ok)throw Error(formatApiError(data,"Request failed ("+res.status+")"));
   return data;
  }catch(e){
@@ -49,7 +57,7 @@ function setEngine(label,state){$("engineState").textContent=label;$("engineStat
 async function login(){
  const email=$("authEmail").value.trim(),password=$("authPassword").value;$("loginStatus").textContent="";
  if(!email||!password){$("loginStatus").textContent="Enter your email and password.";return}
- try{const data=await api("/login",{method:"POST",headers:jsonHeaders(false),body:JSON.stringify({email,password})});localStorage.setItem("token",data.access_token);await boot()}catch(e){$("loginStatus").textContent=e.message}
+ try{const data=await api("/login",{method:"POST",headers:jsonHeaders(false),body:JSON.stringify({email,password})});setToken(data.access_token);await boot()}catch(e){$("loginStatus").textContent=e.message}
 }
 async function register(){
  const email=$("authEmail").value.trim(),password=$("authPassword").value;$("loginStatus").textContent="";
@@ -127,7 +135,7 @@ async function uploadImage(){
   const form=new FormData();form.append("image",file);
   const res=await fetch(API+"/scan-image",{method:"POST",headers:{Authorization:"Bearer "+token()},body:form,signal:controller.signal});
   let d={};try{d=await res.json()}catch{}
-  if(res.status===401){localStorage.removeItem("token");showLogin();throw Error("Session expired. Please log in again")}
+  if(res.status===401){clearToken();showLogin();throw Error("Session expired. Please log in again")}
   if(!res.ok)throw Error(formatApiError(d,"Upload failed"));
   $("imageStatus").textContent=d.message;toast("Image validated. No medical diagnosis was generated.");
  }catch(e){$("imageStatus").textContent=e.name==="AbortError"?"Upload timed out. Please try again.":e.message}
@@ -183,9 +191,9 @@ async function deleteAccount(){
  if(!window.confirm("Delete your account and all saved screening history? This cannot be undone."))return;
  try{
   await api("/account",{method:"DELETE",headers:jsonHeaders()});
-  localStorage.removeItem("token");if(chatStorageKey)sessionStorage.removeItem(chatStorageKey);
+  clearToken();if(chatStorageKey)sessionStorage.removeItem(chatStorageKey);
   chatHistory=[];chatStorageKey=null;lastResult=null;lastPayload=null;showLogin();toast("Your account and saved history were deleted.");
  }catch(e){toast(e.message)}
 }
-async function boot(){if(!token()){showLogin();return}showDashboard();setMode("simple");const results=await Promise.allSettled([loadProfile(),loadHistory(),loadAnalytics(),loadTelemetry()]);const authFailure=results.some(r=>r.status==="rejected"&&String(r.reason?.message||"").includes("Session expired"));if(authFailure){localStorage.removeItem("token");showLogin();return}const failed=results.filter(r=>r.status==="rejected");if(failed.length)toast("Some dashboard data could not load. Use Refresh to try again.");}
-$("loginBtn").onclick=login;$("registerBtn").onclick=register;$("logoutBtn").onclick=()=>{localStorage.removeItem("token");if(chatStorageKey)sessionStorage.removeItem(chatStorageKey);chatHistory=[];chatStorageKey=null;lastResult=null;lastPayload=null;showLogin()};$("exportDataBtn").onclick=exportAccountData;$("deleteAccountBtn").onclick=deleteAccount;document.querySelectorAll(".mode-btn").forEach(b=>b.onclick=()=>setMode(b.dataset.mode));$("healthForm").onsubmit=runScan;$("refreshBtn").onclick=async()=>{const r=await Promise.allSettled([loadHistory(),loadAnalytics(),loadTelemetry()]);if(r.some(x=>x.status==="rejected"))toast("Some panels could not refresh. Check your connection and try again.")};$("historyRefresh").onclick=async()=>{const r=await Promise.allSettled([loadHistory(),loadAnalytics()]);if(r.some(x=>x.status==="rejected"))toast("History or analytics could not refresh. Try again.")};$("downloadBtn").onclick=downloadPDF;$("clearBtn").onclick=clearForm;$("imageBtn").onclick=uploadImage;$("chatToggle").onclick=()=>{$("chatbot").classList.toggle("hidden");if(!$("chatbot").classList.contains("hidden"))$("chatInput").focus()};$("closeChat").onclick=()=>{$("chatbot").classList.add("hidden")};$("sendChat").onclick=()=>sendChat();$("chatInput").addEventListener("keydown",e=>{if(e.key==="Enter")sendChat()});document.querySelectorAll("[data-prompt]").forEach(b=>b.onclick=()=>sendChat(b.dataset.prompt));boot();
+async function boot(){if(!token()){showLogin();return}showDashboard();setMode("simple");const results=await Promise.allSettled([loadProfile(),loadHistory(),loadAnalytics(),loadTelemetry()]);const authFailure=results.some(r=>r.status==="rejected"&&String(r.reason?.message||"").includes("Session expired"));if(authFailure){clearToken();showLogin();return}const failed=results.filter(r=>r.status==="rejected");if(failed.length)toast("Some dashboard data could not load. Use Refresh to try again.");}
+$("loginBtn").onclick=login;$("registerBtn").onclick=register;$("logoutBtn").onclick=()=>{clearToken();if(chatStorageKey)sessionStorage.removeItem(chatStorageKey);chatHistory=[];chatStorageKey=null;lastResult=null;lastPayload=null;showLogin()};$("exportDataBtn").onclick=exportAccountData;$("deleteAccountBtn").onclick=deleteAccount;document.querySelectorAll(".mode-btn").forEach(b=>b.onclick=()=>setMode(b.dataset.mode));$("healthForm").onsubmit=runScan;$("refreshBtn").onclick=async()=>{const r=await Promise.allSettled([loadHistory(),loadAnalytics(),loadTelemetry()]);if(r.some(x=>x.status==="rejected"))toast("Some panels could not refresh. Check your connection and try again.")};$("historyRefresh").onclick=async()=>{const r=await Promise.allSettled([loadHistory(),loadAnalytics()]);if(r.some(x=>x.status==="rejected"))toast("History or analytics could not refresh. Try again.")};$("downloadBtn").onclick=downloadPDF;$("clearBtn").onclick=clearForm;$("imageBtn").onclick=uploadImage;$("chatToggle").onclick=()=>{$("chatbot").classList.toggle("hidden");if(!$("chatbot").classList.contains("hidden"))$("chatInput").focus()};$("closeChat").onclick=()=>{$("chatbot").classList.add("hidden")};$("sendChat").onclick=()=>sendChat();$("chatInput").addEventListener("keydown",e=>{if(e.key==="Enter")sendChat()});document.querySelectorAll("[data-prompt]").forEach(b=>b.onclick=()=>sendChat(b.dataset.prompt));boot();
