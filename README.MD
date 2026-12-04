@@ -55,3 +55,16 @@ For a separately hosted static frontend, configure `window.HEALTH_API_URL` in `i
 - `OPENAI_MODEL` — optional model override.
 
 Built by Lubhanshu.
+
+
+## Security and data controls
+
+- Production CORS is restricted to the deployed dashboard origin rather than a wildcard.
+- Sensitive endpoints have conservative per-IP request throttling. This limiter is process-local and must be replaced with a shared service before horizontal scaling.
+- Private profile, analytics, scan, chat, and export responses are marked `Cache-Control: no-store`.
+- Users can export their saved screening summaries or delete their account and associated screening history.
+- The displayed screening score is explicitly described as a rule-based score, fallback score, or model output; it is not presented as a clinically calibrated disease probability.
+
+## Current limitations
+
+Durable production storage still requires configuring `DATABASE_URL` with a paid persistent database. The Render Free filesystem is ephemeral, and Render Free Postgres expires after 30 days. Medical image uploads are validated only; no medical vision diagnosis is performed. This is an educational screening project, not a clinically validated diagnostic product.
