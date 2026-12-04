@@ -1,10 +1,12 @@
 import sys
 import uuid
+from io import BytesIO
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -108,3 +110,40 @@ def test_invalid_screening_values_are_rejected():
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     response = client.post("/predict-simple", headers=headers, json={"age": 30})
     assert response.status_code == 422
+
+def test_image_intake_validates_real_image_bytes():
+    email = f"image-{uuid.uuid4().hex}@example.com"
+    assert client.post(
+        "/register",
+        json={"email": email, "password": "safe-test-password"},
+    ).status_code == 200
+    login = client.post("/login", json={"email": email, "password": "safe-test-password"})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    image_buffer = BytesIO()
+    Image.new("RGB", (2, 2), color="white").save(image_buffer, format="PNG")
+    png_bytes = image_buffer.getvalue()
+
+    valid = client.post(
+        "/scan-image",
+        headers=headers,
+        files={"image": ("tiny.png", png_bytes, "image/png")},
+    )
+    assert valid.status_code == 200
+    assert valid.json()["format"] == "PNG"
+    assert valid.json()["prediction"] is None
+
+    spoofed = client.post(
+        "/scan-image",
+        headers=headers,
+        files={"image": ("fake.jpg", png_bytes, "image/jpeg")},
+    )
+    assert spoofed.status_code == 415
+
+    malformed = client.post(
+        "/scan-image",
+        headers=headers,
+        files={"image": ("broken.png", b"not-an-image", "image/png")},
+    )
+    assert malformed.status_code == 400
