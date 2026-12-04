@@ -14,12 +14,12 @@ The static-site build copies the root `index.html`, `script.js`, and `style.css`
 Configure these on each backend service:
 
 - `SECRET_KEY`: unique, random, high-entropy value. Never commit it.
-- `ALLOWED_ORIGINS`: exact comma-separated frontend origins. For the public static dashboard include `https://ai-health-scanner-web.onrender.com`.
-- `DATABASE_URL`: recommended PostgreSQL connection URL. Without it, the API uses SQLite at `backend/users.db`. On ephemeral hosting, SQLite may not survive instance replacement or redeployment.
+- `ALLOWED_ORIGINS`: exact comma-separated frontend origins. The current public dashboard uses `https://ai-health-scanner-web.onrender.com`; do not use `*` in production.
+- `DATABASE_URL`: required for durable account and scan-history storage. Without it, the API uses SQLite at `backend/users.db`; on Render Free, local files are lost on restarts, spin-downs, and redeploys. Render Free Postgres expires after 30 days, so use a paid database for durable production data.
 - `OPENAI_API_KEY`: optional; without it, the chatbot uses the safe local fallback.
 - `OPENAI_MODEL`: optional; defaults to `gpt-4o-mini`.
 
-The dashboard's system panel displays the database backend and whether the API reports it as persistent. No PostgreSQL instance was present in the connected Render workspace at the time of this code change, so this change does not provision or switch databases.
+The dashboard's system panel displays the database backend and persistence status. The application now provides a per-IP, in-process rate limiter for sensitive endpoints, no-store headers for private health data, account data export, and permanent account/history deletion. The in-process limiter is not shared across multiple instances; use a managed shared limiter before horizontal scaling. A PostgreSQL instance was not provisioned because a durable Render database can incur recurring cost; the current SQLite deployment is still ephemeral.
 
 ## API smoke tests
 
