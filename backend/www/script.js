@@ -1,5 +1,5 @@
-const API="";
-let mode="simple",riskChart=null,lastResult=null,chatHistory=[];
+const API=String(window.HEALTH_API_URL||"").replace(/\/$/,"");
+let mode="simple",riskChart=null,lastResult=null,lastPayload=null,lastMode="simple",chatHistory=[];
 const $=id=>document.getElementById(id);
 const token=()=>localStorage.getItem("token");
 
@@ -23,7 +23,6 @@ function setEngine(label,state){$("engineState").textContent=label;$("engineStat
 async function login(){
  const email=$("authEmail").value.trim(),password=$("authPassword").value;$("loginStatus").textContent="";
  if(!email||!password){$("loginStatus").textContent="Enter your email and password.";return}
- localStorage.removeItem("token");
  try{const data=await api("/login",{method:"POST",headers:jsonHeaders(false),body:JSON.stringify({email,password})});localStorage.setItem("token",data.access_token);await boot()}catch(e){$("loginStatus").textContent=e.message}
 }
 async function register(){
@@ -54,7 +53,17 @@ function payloadForMode(){
  if(mode==="heart")return{age:+$("h_age").value,sex:+$("sex").value,trestbps:+$("trestbps").value,chol:+$("chol").value,thalach:+$("thalach").value,oldpeak:+$("oldpeak").value};
  return{pregnancies:+$("pregnancies").value,glucose:+$("d_glucose").value,blood_pressure:+$("blood_pressure").value,skin_thickness:+$("skin_thickness").value,insulin:+$("insulin").value,bmi:+$("d_bmi").value,diabetes_pedigree:+$("diabetes_pedigree").value,age:+$("d_age").value}
 }
-function validateCurrent(){const ids=mode==="simple"?["age","glucose","bp","bmi"]:mode==="heart"?["h_age","trestbps","chol","thalach","oldpeak"]:["pregnancies","d_glucose","blood_pressure","skin_thickness","insulin","d_bmi","diabetes_pedigree","d_age"];const bad=ids.find(id=>{const el=$(id);return !el.value||!Number.isFinite(Number(el.value))});if(bad){$(bad).focus();return"Fill all screening fields first."}return null}
+function validateCurrent(){
+ const ids=mode==="simple"?["age","glucose","bp","bmi"]:mode==="heart"?["h_age","trestbps","chol","thalach","oldpeak"]:["pregnancies","d_glucose","blood_pressure","skin_thickness","insulin","d_bmi","diabetes_pedigree","d_age"];
+ for(const id of ids){
+  const el=$(id),value=el.valueAsNumber,label=el.closest("label")?.childNodes[0]?.textContent?.trim()||id;
+  if(!el.value.trim()||!Number.isFinite(value)){el.focus();return "Enter a valid value for "+label+"."}
+  if(el.min!==""&&value<Number(el.min)){el.focus();return label+" must be at least "+el.min+"."}
+  if(el.max!==""&&value>Number(el.max)){el.focus();return label+" must be no more than "+el.max+"."}
+  if(!el.checkValidity()){el.focus();return "Check the value and step size for "+label+"."}
+ }
+ return null;
+}
 function buildResult(d){
  const wrap=document.createElement("div");wrap.className="result";
  const head=document.createElement("div");head.className="result-head";
@@ -69,11 +78,11 @@ async function runScan(e){
  const btn=$("scanBtn"),progress=$("scanProgress"),result=$("result");btn.disabled=true;setEngine("RUNNING","ready");progress.classList.remove("hidden");result.classList.add("hidden");
  const stages=["Validating inputs…","Running screening model…","Generating explainable factors…","Saving live artifact…"];let n=0;const timer=setInterval(()=>{if(n<stages.length){$("progressText").textContent=stages[n];$("progressStep").textContent=String(n+1).padStart(2,"0")+" / 04";n++}},350);
  const path=mode==="simple"?"/predict-simple":mode==="heart"?"/heart-risk":"/diabetes-risk";
- try{const d=await api(path,{method:"POST",headers:jsonHeaders(),body:JSON.stringify(payloadForMode())});lastResult=d;result.replaceChildren();result.appendChild(buildResult(d));result.classList.remove("hidden");$("lastUpdated").textContent="Last scan · "+new Date().toLocaleTimeString();setEngine("COMPLETE","live");toast("Live screening artifact generated");const refresh=await Promise.allSettled([loadHistory(),loadAnalytics()]);if(refresh.some(x=>x.status==="rejected"))toast("Screening completed; some dashboard panels could not refresh.")}
+ const payload=payloadForMode();try{const d=await api(path,{method:"POST",headers:jsonHeaders(),body:JSON.stringify(payload)});lastResult=d;lastPayload=payload;lastMode=mode;result.replaceChildren();result.appendChild(buildResult(d));result.classList.remove("hidden");$("lastUpdated").textContent="Last scan · "+new Date().toLocaleTimeString();setEngine("COMPLETE","live");toast("Live screening artifact generated");const refresh=await Promise.allSettled([loadHistory(),loadAnalytics()]);if(refresh.some(x=>x.status==="rejected"))toast("Screening completed; some dashboard panels could not refresh.")}
  catch(e){result.classList.remove("hidden");result.textContent=e.message;setEngine("ERROR","safe");toast(e.message)}
  finally{clearInterval(timer);progress.classList.add("hidden");btn.disabled=false}
 }
-async function uploadImage(){const file=$("imageInput").files[0];if(!file){$("imageStatus").textContent="Choose an image first.";return}const b=$("imageBtn");b.disabled=true;$("imageStatus").textContent="Uploading and validating…";try{const form=new FormData();form.append("image",file);const res=await fetch("/scan-image",{method:"POST",headers:{Authorization:"Bearer "+token()},body:form});let d={};try{d=await res.json()}catch{}if(res.status===401){localStorage.removeItem("token");showLogin();throw Error("Session expired. Please log in again")}if(!res.ok)throw Error(formatApiError(d,"Upload failed"));$("imageStatus").textContent=d.message;toast("Image intake completed")}catch(e){$("imageStatus").textContent=e.message}finally{b.disabled=false}}
+async function uploadImage(){const file=$("imageInput").files[0];if(!file){$("imageStatus").textContent="Choose an image first.";return}const b=$("imageBtn");b.disabled=true;$("imageStatus").textContent="Uploading and validating…";try{const form=new FormData();form.append("image",file);const res=await fetch(API+"/scan-image",{method:"POST",headers:{Authorization:"Bearer "+token()},body:form});let d={};try{d=await res.json()}catch{}if(res.status===401){localStorage.removeItem("token");showLogin();throw Error("Session expired. Please log in again")}if(!res.ok)throw Error(formatApiError(d,"Upload failed"));$("imageStatus").textContent=d.message;toast("Image intake completed")}catch(e){$("imageStatus").textContent=e.message}finally{b.disabled=false}}
 function appendChat(who,text){
  const box=$("chatBox");const welcome=box.querySelector(".chat-welcome");if(welcome)welcome.remove();
  const row=document.createElement("div");row.className="chat-message "+(who==="You"?"user":"ai");const bubble=document.createElement("div");bubble.className="bubble";bubble.textContent=text;const time=document.createElement("span");time.className="bubble-time";time.textContent=new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});bubble.appendChild(time);row.appendChild(bubble);box.appendChild(row);box.scrollTop=box.scrollHeight
@@ -85,7 +94,30 @@ async function sendChat(prefilled){
  const b=$("sendChat");b.disabled=true;setTyping(true);
  try{const d=await api("/chat",{method:"POST",headers:jsonHeaders(),body:JSON.stringify({message,history:chatHistory})});appendChat("AI",d.reply);chatHistory.push({role:"assistant",content:d.reply});chatHistory=chatHistory.slice(-8);$("chatStatus").textContent=d.mode==="openai"?"OpenAI · contextual":"Nexus local · contextual"}catch(e){appendChat("AI",e.message)}finally{setTyping(false);b.disabled=false;input.focus()}
 }
-function downloadPDF(){if(!lastResult){toast("Run a screening first.");return}if(!window.jspdf||typeof window.jspdf.jsPDF!=="function"){toast("PDF library unavailable. Use your browser's Print option for now.");window.print();return}const{jsPDF}=window.jspdf,doc=new jsPDF();doc.setFontSize(20);doc.text("AI Health Scanner — Screening Report",20,20);doc.setFontSize(12);doc.text("Risk level: "+lastResult.risk_level,20,40);doc.text("Screening score: "+Math.round(lastResult.risk_score*100)+"%",20,50);doc.text("Engine: "+(lastResult.method||"screening"),20,60);doc.text("Screening only; not a diagnosis.",20,75);doc.text("Generated: "+new Date().toLocaleString(),20,90);doc.save("AI_Health_Scanner_Report.pdf");toast("Report artifact generated")}
+function downloadPDF(){
+ if(!lastResult){toast("Run a screening first.");return}
+ if(!window.jspdf||typeof window.jspdf.jsPDF!=="function"){toast("PDF library unavailable. Use your browser's Print option for now.");window.print();return}
+ const {jsPDF}=window.jspdf,doc=new jsPDF();let y=20;
+ const add=(label,value)=>{
+  const text=doc.splitTextToSize(label+": "+String(value??"—"),170);
+  if(y+text.length*7>280){doc.addPage();y=20}
+  doc.setFont("helvetica","normal");doc.text(text,20,y);y+=text.length*7+2;
+ };
+ doc.setFont("helvetica","bold");doc.setFontSize(18);doc.text("AI Health Scanner - Screening Report",20,y);y+=12;
+ doc.setFontSize(10);doc.setFont("helvetica","normal");doc.text("Educational screening summary - not a medical diagnosis",20,y);y+=12;
+ doc.setFont("helvetica","bold");doc.text("SCREENING RESULT",20,y);y+=8;
+ doc.setFont("helvetica","normal");doc.setFontSize(11);
+ add("Screening type",lastMode==="simple"?"Overview":lastMode==="heart"?"Heart":"Diabetes");
+ add("Risk category",lastResult.risk_level);
+ add("Screening score",Math.round(Number(lastResult.risk_score||0)*100)+"%");
+ add("Engine",lastResult.method||"Screening");
+ add("Factors",Array.isArray(lastResult.reasons)&&lastResult.reasons.length?lastResult.reasons.join(", "):"None listed");
+ y+=4;doc.setFont("helvetica","bold");doc.text("INPUT MEASUREMENTS",20,y);y+=8;doc.setFont("helvetica","normal");
+ Object.entries(lastPayload||{}).forEach(([key,value])=>add(key.replaceAll("_"," "),value));
+ y+=4;add("Generated",new Date().toLocaleString());
+ add("Important",lastResult.disclaimer||"Screening only; not a diagnosis. Discuss concerning results with a qualified healthcare professional.");
+ doc.save("AI_Health_Scanner_Report.pdf");toast("Screening report downloaded");
+}
 function clearForm(){$("healthForm").reset();$("result").classList.add("hidden");setEngine("READY","ready");$("lastUpdated").textContent="Ready for a new screening";toast("Fields cleared")}
 async function boot(){if(!token()){showLogin();return}showDashboard();setMode("simple");const results=await Promise.allSettled([loadProfile(),loadHistory(),loadAnalytics(),loadTelemetry()]);const authFailure=results.some(r=>r.status==="rejected"&&String(r.reason?.message||"").includes("Session expired"));if(authFailure){localStorage.removeItem("token");showLogin();return}const failed=results.filter(r=>r.status==="rejected");if(failed.length)toast("Some dashboard data could not load. Use Refresh to try again.");}
-$("loginBtn").onclick=login;$("registerBtn").onclick=register;$("logoutBtn").onclick=()=>{localStorage.removeItem("token");showLogin()};document.querySelectorAll(".mode-btn").forEach(b=>b.onclick=()=>setMode(b.dataset.mode));$("healthForm").onsubmit=runScan;$("refreshBtn").onclick=async()=>{const r=await Promise.allSettled([loadHistory(),loadAnalytics(),loadTelemetry()]);if(r.some(x=>x.status==="rejected"))toast("Some panels could not refresh. Check your connection and try again.")};$("historyRefresh").onclick=async()=>{const r=await Promise.allSettled([loadHistory(),loadAnalytics()]);if(r.some(x=>x.status==="rejected"))toast("History or analytics could not refresh. Try again.")};$("downloadBtn").onclick=downloadPDF;$("clearBtn").onclick=clearForm;$("imageBtn").onclick=uploadImage;$("chatToggle").onclick=()=>{$("chatbot").classList.toggle("hidden");if(!$("chatbot").classList.contains("hidden"))$("chatInput").focus()};$("closeChat").onclick=()=>{$("chatbot").classList.add("hidden")};$("sendChat").onclick=()=>sendChat();$("chatInput").addEventListener("keydown",e=>{if(e.key==="Enter")sendChat()});document.querySelectorAll("[data-prompt]").forEach(b=>b.onclick=()=>sendChat(b.dataset.prompt));boot();
+$("loginBtn").onclick=login;$("registerBtn").onclick=register;$("logoutBtn").onclick=()=>{localStorage.removeItem("token");chatHistory=[];lastResult=null;lastPayload=null;showLogin()};document.querySelectorAll(".mode-btn").forEach(b=>b.onclick=()=>setMode(b.dataset.mode));$("healthForm").onsubmit=runScan;$("refreshBtn").onclick=async()=>{const r=await Promise.allSettled([loadHistory(),loadAnalytics(),loadTelemetry()]);if(r.some(x=>x.status==="rejected"))toast("Some panels could not refresh. Check your connection and try again.")};$("historyRefresh").onclick=async()=>{const r=await Promise.allSettled([loadHistory(),loadAnalytics()]);if(r.some(x=>x.status==="rejected"))toast("History or analytics could not refresh. Try again.")};$("downloadBtn").onclick=downloadPDF;$("clearBtn").onclick=clearForm;$("imageBtn").onclick=uploadImage;$("chatToggle").onclick=()=>{$("chatbot").classList.toggle("hidden");if(!$("chatbot").classList.contains("hidden"))$("chatInput").focus()};$("closeChat").onclick=()=>{$("chatbot").classList.add("hidden")};$("sendChat").onclick=()=>sendChat();$("chatInput").addEventListener("keydown",e=>{if(e.key==="Enter")sendChat()});document.querySelectorAll("[data-prompt]").forEach(b=>b.onclick=()=>sendChat(b.dataset.prompt));boot();
