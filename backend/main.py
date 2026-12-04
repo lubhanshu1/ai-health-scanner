@@ -67,6 +67,15 @@ _rate_limit_buckets: dict[tuple[str, str], deque] = defaultdict(deque)
 _rate_limit_lock = Lock()
 
 
+def _client_ip(request: Request) -> str:
+    # Render's edge forwards Cloudflare's client-IP headers. Avoid trusting arbitrary
+    # X-Forwarded-For values, which clients can sometimes prepend themselves.
+    forwarded_ip = request.headers.get("cf-connecting-ip") or request.headers.get("true-client-ip")
+    if forwarded_ip:
+        return forwarded_ip.strip()[:64]
+    return request.client.host if request.client else "unknown"
+
+
 def _consume_rate_limit(path: str, client_ip: str) -> tuple[bool, int]:
     limit, window_seconds = RATE_LIMITS[path]
     now = monotonic()
@@ -93,7 +102,7 @@ def _consume_rate_limit(path: str, client_ip: str) -> tuple[bool, int]:
 async def add_security_headers(request: Request, call_next):
     response = None
     if request.method == "POST" and request.url.path in RATE_LIMITS:
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = _client_ip(request)
         allowed, retry_after = _consume_rate_limit(request.url.path, client_ip)
         if not allowed:
             response = JSONResponse(
