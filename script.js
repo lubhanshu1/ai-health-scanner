@@ -172,9 +172,7 @@ function downloadPDF(){
 function clearForm(){$("healthForm").reset();$("result").classList.add("hidden");setEngine("READY","ready");$("lastUpdated").textContent="Ready for a new screening";toast("Fields cleared")}
 async function exportAccountData(){
  try{
-  const res=await fetch(API+"/account/export",{headers:jsonHeaders()});
-  let data={};try{data=await res.json()}catch{}
-  if(!res.ok)throw Error(formatApiError(data,"Could not export account data"));
+  const data=await api("/account/export",{headers:jsonHeaders()});
   const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
   const url=URL.createObjectURL(blob),link=document.createElement("a");
   link.href=url;link.download="ai-health-scanner-data.json";document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);
