@@ -19,3 +19,4 @@ psycopg2-binary==2.9.11
 httpx==0.28.1
 tqdm==4.67.3
 python-multipart==0.0.20
+Pillow>=11.0,<13.0

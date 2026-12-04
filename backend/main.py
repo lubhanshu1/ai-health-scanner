@@ -1,5 +1,6 @@
 import os
 import warnings
+from io import BytesIO
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Generator
@@ -10,13 +11,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, create_engine, func
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, create_engine, func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, declarative_base, relationship, sessionmaker
 from passlib.context import CryptContext
 from jose import JWTError, jwt
 import joblib
 import pandas as pd
+from PIL import Image, UnidentifiedImageError
 
 load_dotenv()
 
@@ -39,8 +41,20 @@ engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=Tr
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 Base = declarative_base()
 
-app = FastAPI(title="AI Health Scanner", version="3.0.0")
+app = FastAPI(title="AI Health Scanner", version="3.1.0")
 security = HTTPBearer(auto_error=False)
+
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.url.scheme == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 allowed_origins = [x.strip() for x in os.getenv("ALLOWED_ORIGINS", "*").split(",") if x.strip()]
 app.add_middleware(
@@ -308,7 +322,13 @@ def diabetes_screen(data: DiabetesRequest) -> tuple[str, float, list[str], str]:
 
 @app.get("/health")
 def health():
-    # Report storage mode without exposing connection strings or credentials.
+    # Verify that the configured database can answer a lightweight query.
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+
     storage_backend = engine.dialect.name
     return {
         "status": "ok",
@@ -317,6 +337,7 @@ def health():
         "chat": "openai" if os.getenv("OPENAI_API_KEY") else "local-safe-assistant",
         "storage_backend": storage_backend,
         "persistent_storage": storage_backend in {"postgresql", "postgres"},
+        "image_intake": "validated-upload-only",
         "time": datetime.utcnow().isoformat(),
     }
 
@@ -448,20 +469,49 @@ def predict_diabetes(data: DiabetesRequest, user: User = Depends(get_current_use
 
 @app.post("/scan-image")
 async def scan_image(image: UploadFile = File(...), user: User = Depends(get_current_user)):
-    if image.content_type not in {"image/jpeg", "image/png", "image/webp"}:
+    """Validate image bytes only; this endpoint does not perform medical image diagnosis."""
+    content_types = {
+        "image/jpeg": "JPEG",
+        "image/png": "PNG",
+        "image/webp": "WEBP",
+    }
+    expected_format = content_types.get(image.content_type or "")
+    if expected_format is None:
         raise HTTPException(status_code=415, detail="Only JPEG, PNG, and WebP images are supported")
-    content = await image.read(5 * 1024 * 1024 + 1)
-    if len(content) > 5 * 1024 * 1024:
+
+    max_bytes = 5 * 1024 * 1024
+    content = await image.read(max_bytes + 1)
+    if len(content) > max_bytes:
         raise HTTPException(status_code=413, detail="Image must be 5 MB or smaller")
     if not content:
         raise HTTPException(status_code=400, detail="Empty image")
+
+    try:
+        # A MIME header is user-controlled. Decode the bytes and verify the real format.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(content)) as uploaded:
+                actual_format = uploaded.format
+                width, height = uploaded.size
+                if actual_format != expected_format:
+                    raise HTTPException(status_code=415, detail="Image content does not match its file type")
+                if width < 1 or height < 1 or width * height > 20_000_000:
+                    raise HTTPException(status_code=413, detail="Image dimensions are too large")
+                uploaded.verify()
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise HTTPException(status_code=400, detail="The uploaded file is not a valid supported image")
+
     return {
         "status": "received",
-        "filename": image.filename,
+        "format": actual_format,
+        "width": width,
+        "height": height,
         "size_bytes": len(content),
         "prediction": None,
         "confidence": None,
-        "message": "Image received. No validated medical vision model is installed, so the app will not fabricate a diagnosis.",
+        "message": "Image validated and received. No validated medical vision model is installed, so no diagnosis was generated.",
     }
 
 
