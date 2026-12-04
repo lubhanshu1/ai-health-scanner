@@ -1,14 +1,18 @@
+import logging
 import os
 import warnings
+from collections import defaultdict, deque
 from io import BytesIO
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Generator
+from threading import Lock
+from time import monotonic
+from typing import Generator, Literal
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, create_engine, func, text
@@ -41,22 +45,94 @@ engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=Tr
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 Base = declarative_base()
 
-app = FastAPI(title="AI Health Scanner", version="3.1.0")
+app = FastAPI(title="AI Health Scanner", version="3.2.0")
 security = HTTPBearer(auto_error=False)
+logger = logging.getLogger(__name__)
+
+# Conservative per-IP limits for sensitive and compute-heavy endpoints. This limiter
+# is intentionally process-local; use a shared Redis/edge limiter before scaling out.
+RATE_LIMITS = {
+    "/register": (5, 3600),
+    "/login": (12, 900),
+    "/chat": (30, 60),
+    "/scan-image": (8, 60),
+    "/predict": (40, 60),
+    "/predict-simple": (40, 60),
+    "/predict-heart": (40, 60),
+    "/heart-risk": (40, 60),
+    "/predict-diabetes": (40, 60),
+    "/diabetes-risk": (40, 60),
+}
+_rate_limit_buckets: dict[tuple[str, str], deque] = defaultdict(deque)
+_rate_limit_lock = Lock()
+
+
+def _consume_rate_limit(path: str, client_ip: str) -> tuple[bool, int]:
+    limit, window_seconds = RATE_LIMITS[path]
+    now = monotonic()
+    key = (path, client_ip)
+    with _rate_limit_lock:
+        events = _rate_limit_buckets[key]
+        while events and now - events[0] >= window_seconds:
+            events.popleft()
+        if len(events) >= limit:
+            retry_after = max(1, int(window_seconds - (now - events[0])))
+            return False, retry_after
+        events.append(now)
+        # Prune stale identities so a burst of one-off IPs cannot grow this map forever.
+        if len(_rate_limit_buckets) > 20000:
+            for bucket_key, bucket in list(_rate_limit_buckets.items()):
+                while bucket and now - bucket[0] >= RATE_LIMITS[bucket_key[0]][1]:
+                    bucket.popleft()
+                if not bucket:
+                    _rate_limit_buckets.pop(bucket_key, None)
+    return True, 0
 
 
 @app.middleware("http")
-async def add_security_headers(request, call_next):
-    response = await call_next(request)
+async def add_security_headers(request: Request, call_next):
+    response = None
+    if request.method == "POST" and request.url.path in RATE_LIMITS:
+        client_ip = request.client.host if request.client else "unknown"
+        allowed, retry_after = _consume_rate_limit(request.url.path, client_ip)
+        if not allowed:
+            response = JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests. Please wait and try again."},
+            )
+            response.headers["Retry-After"] = str(retry_after)
+    if response is None:
+        response = await call_next(request)
+
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
     if request.url.scheme == "https":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    if request.url.path in {"/profile", "/history", "/analytics", "/account/export"} or request.url.path.startswith(("/predict", "/heart-risk", "/diabetes-risk", "/chat", "/scan-image")):
+        response.headers["Cache-Control"] = "no-store"
+    if request.url.path == "/" or request.url.path.endswith(".html"):
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; "
+            "connect-src 'self' https://ai-health-backend-g329.onrender.com; "
+            "object-src 'none'; base-uri 'self'; form-action 'self'",
+        )
     return response
 
-allowed_origins = [x.strip() for x in os.getenv("ALLOWED_ORIGINS", "*").split(",") if x.strip()]
+
+is_production = os.getenv("RENDER", "").lower() == "true" or os.getenv("ENVIRONMENT", "").lower() == "production"
+configured_origins = os.getenv("ALLOWED_ORIGINS")
+if configured_origins:
+    allowed_origins = [x.strip() for x in configured_origins.split(",") if x.strip()]
+elif is_production:
+    allowed_origins = ["https://ai-health-scanner-web.onrender.com"]
+else:
+    allowed_origins = ["http://localhost:3000", "http://127.0.0.1:5500"]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -171,9 +247,14 @@ class DiabetesRequest(BaseModel):
     age: float = Field(ge=1, le=120)
 
 
+class ChatHistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=2000)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
-    history: list[dict[str, str]] = Field(default_factory=list, max_length=8)
+    history: list[ChatHistoryMessage] = Field(default_factory=list, max_length=8)
 
 
 def local_health_assistant(message: str, history: list[dict[str, str]] | None = None) -> str:
@@ -235,6 +316,14 @@ def classify(score: float) -> tuple[str, float]:
     if score < 0.66:
         return "Moderate", score
     return "High", score
+
+
+def score_explanation(method: str) -> str:
+    if method == "deterministic screening":
+        return "Rule-based screening score; not a calibrated disease probability."
+    if method.startswith("trained"):
+        return "Trained-model output; not independently clinically calibrated."
+    return "Rule-based fallback score; not a calibrated disease probability."
 
 
 def save_result(db: Session, user: User, prediction_type: str, risk: str, score: float) -> None:
@@ -337,6 +426,9 @@ def health():
         "chat": "openai" if os.getenv("OPENAI_API_KEY") else "local-safe-assistant",
         "storage_backend": storage_backend,
         "persistent_storage": storage_backend in {"postgresql", "postgres"},
+        "storage_warning": None if storage_backend in {"postgresql", "postgres"} else (
+            "SQLite on this host uses an ephemeral filesystem; accounts and scan history may be lost on restart or redeploy."
+        ),
         "image_intake": "validated-upload-only",
         "time": datetime.utcnow().isoformat(),
     }
@@ -435,6 +527,7 @@ def predict(data: SimpleRequest, user: User = Depends(get_current_user), db: Ses
         "risk_score": score,
         "reasons": reasons,
         "method": "deterministic screening",
+        "score_explanation": score_explanation("deterministic screening"),
         "disclaimer": "Screening only; not a diagnosis.",
     }
 
@@ -449,6 +542,7 @@ def predict_heart(data: HeartRequest, user: User = Depends(get_current_user), db
         "risk_score": score,
         "reasons": reasons,
         "method": method,
+        "score_explanation": score_explanation(method),
         "disclaimer": "Screening only; not a diagnosis.",
     }
 
@@ -463,6 +557,7 @@ def predict_diabetes(data: DiabetesRequest, user: User = Depends(get_current_use
         "risk_score": score,
         "reasons": reasons,
         "method": method,
+        "score_explanation": score_explanation(method),
         "disclaimer": "Screening only; not a diagnosis.",
     }
 
@@ -517,14 +612,14 @@ async def scan_image(image: UploadFile = File(...), user: User = Depends(get_cur
 
 @app.post("/chat")
 def chat(data: ChatRequest, user: User = Depends(get_current_user)):
+    history_items = [item.model_dump() for item in data.history]
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
-        return {"reply": local_health_assistant(data.message, data.history), "configured": False, "mode": "local-safe-assistant"}
+        return {"reply": local_health_assistant(data.message, history_items), "configured": False, "mode": "local-safe-assistant"}
 
     try:
         from openai import OpenAI
-        client = OpenAI(api_key=api_key)
-        history_items = data.history[-8:]
+        client = OpenAI(api_key=api_key, timeout=20.0, max_retries=1)
         # The web client includes the current user message in history; avoid sending it twice.
         if history_items and history_items[-1].get("role") == "user" and history_items[-1].get("content") == data.message:
             history_items = history_items[:-1]
@@ -542,9 +637,50 @@ def chat(data: ChatRequest, user: User = Depends(get_current_user)):
             ] + [{"role": "user", "content": data.message}],
             max_output_tokens=500,
         )
-        return {"reply": response.output_text, "configured": True, "mode": "openai"}
+        reply = (response.output_text or "").strip()
+        if not reply:
+            raise ValueError("The AI assistant returned an empty response.")
+        return {"reply": reply, "configured": True, "mode": "openai"}
     except Exception:
-        return {"reply": local_health_assistant(data.message, data.history), "configured": True, "mode": "safe-fallback"}
+        logger.exception("AI chat request failed; using the local safe fallback.")
+        return {"reply": local_health_assistant(data.message, history_items), "configured": True, "mode": "safe-fallback"}
+
+
+@app.get("/account/export")
+def export_account_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = (
+        db.query(HealthHistory)
+        .filter(HealthHistory.user_id == user.id)
+        .order_by(HealthHistory.created_at.desc())
+        .limit(10000)
+        .all()
+    )
+    payload = {
+        "exported_at": datetime.utcnow().isoformat(),
+        "account": {"email": user.email},
+        "screening_history": [
+            {
+                "id": row.id,
+                "type": row.prediction_type,
+                "risk_level": row.risk_level,
+                "screening_score": row.risk_score,
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "notice": "This export contains the account email and saved screening summaries. Raw health measurements are not stored by this application.",
+    }
+    return JSONResponse(
+        content=payload,
+        headers={"Content-Disposition": 'attachment; filename="ai-health-scanner-data.json"', "Cache-Control": "no-store"},
+    )
+
+
+@app.delete("/account")
+def delete_account(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    db.delete(user)
+    db.commit()
+    return {"message": "Account and saved screening history deleted."}
 
 
 @app.get("/")
@@ -555,6 +691,9 @@ def serve_app():
 @app.get("/{path:path}")
 def static_files(path: str):
     candidate = (FRONTEND_DIR / path).resolve()
-    if candidate.is_file() and candidate.is_relative_to(FRONTEND_DIR.resolve()):
+    frontend_root = FRONTEND_DIR.resolve()
+    if candidate.is_file() and candidate.is_relative_to(frontend_root):
+        if any(part.startswith(".") for part in Path(path).parts):
+            raise HTTPException(status_code=404, detail="Not found")
         return FileResponse(candidate)
-    return FileResponse(FRONTEND_DIR / "index.html")
+    raise HTTPException(status_code=404, detail="Not found")
