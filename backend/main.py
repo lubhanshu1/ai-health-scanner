@@ -111,7 +111,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
     if request.url.scheme == "https":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-    if request.url.path in {"/profile", "/history", "/analytics", "/account/export"} or request.url.path.startswith(("/predict", "/heart-risk", "/diabetes-risk", "/chat", "/scan-image")):
+    if request.url.path in {"/profile", "/history", "/analytics", "/account", "/account/export"} or request.url.path.startswith(("/predict", "/heart-risk", "/diabetes-risk", "/chat", "/scan-image")):
         response.headers["Cache-Control"] = "no-store"
     if request.url.path == "/" or request.url.path.endswith(".html"):
         response.headers.setdefault(
@@ -137,7 +137,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_credentials=allowed_origins != ["*"],
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
