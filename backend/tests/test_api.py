@@ -147,3 +147,51 @@ def test_image_intake_validates_real_image_bytes():
         files={"image": ("broken.png", b"not-an-image", "image/png")},
     )
     assert malformed.status_code == 400
+
+
+def test_chat_history_validation_and_account_export_delete():
+    email = f"privacy-{uuid.uuid4().hex}@example.com"
+    assert client.post(
+        "/register",
+        json={"email": email, "password": "safe-test-password"},
+    ).status_code == 200
+    login = client.post("/login", json={"email": email, "password": "safe-test-password"})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    oversized_history = client.post(
+        "/chat",
+        headers=headers,
+        json={"message": "hello", "history": [{"role": "user", "content": "x" * 2001}]},
+    )
+    assert oversized_history.status_code == 422
+
+    scan = client.post(
+        "/predict-simple",
+        headers=headers,
+        json={"age": 30, "glucose": 90, "bp": 115, "bmi": 22.5},
+    )
+    assert scan.status_code == 200
+
+    exported = client.get("/account/export", headers=headers)
+    assert exported.status_code == 200
+    assert exported.headers["cache-control"] == "no-store"
+    exported_data = exported.json()
+    assert exported_data["account"]["email"] == email
+    assert len(exported_data["screening_history"]) == 1
+
+    deleted = client.delete("/account", headers=headers)
+    assert deleted.status_code == 200
+    assert client.get("/profile", headers=headers).status_code == 401
+    assert client.get("/history", headers=headers).status_code == 401
+
+
+def test_login_rate_limit_returns_retry_after():
+    # Keep this test deterministic even if earlier tests used the same test-client IP.
+    main._rate_limit_buckets.clear()
+    for _ in range(main.RATE_LIMITS["/login"][0]):
+        response = client.post("/login", json={"email": "nobody@example.com", "password": "wrong"})
+        assert response.status_code == 401
+    limited = client.post("/login", json={"email": "nobody@example.com", "password": "wrong"})
+    assert limited.status_code == 429
+    assert int(limited.headers["Retry-After"]) >= 1
