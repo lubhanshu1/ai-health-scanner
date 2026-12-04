@@ -1,4 +1,4 @@
-const API=String(window.HEALTH_API_URL||"").replace(/\/$/,"");
+const API=String(document.body.dataset.apiUrl||"").replace(/\/$/,"");
 let mode="simple",riskChart=null,lastResult=null,lastPayload=null,lastMode="simple",chatHistory=[],chatStorageKey=null;
 const $=id=>document.getElementById(id);
 const token=()=>localStorage.getItem("token");
