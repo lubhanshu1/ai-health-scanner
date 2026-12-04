@@ -46,7 +46,15 @@ async function loadHistory(){
  data.forEach(item=>{const card=document.createElement("div");card.className="history-card";const type=document.createElement("strong");type.textContent=item.type;const mid=document.createElement("div");const pill=document.createElement("span");const cls=item.risk==="Low"?"risk-low":item.risk==="High"?"risk-high":"risk-moderate";pill.className="risk-pill "+cls;pill.textContent=item.risk;const score=document.createElement("span");score.className="score";score.textContent=Math.round(item.score*100)+"% score";mid.append(pill,score);const date=document.createElement("small");date.textContent=new Date(item.date).toLocaleString();card.append(type,mid,date);box.appendChild(card)})
 }
 async function loadTelemetry(){
- try{const d=await api("/health");const dm=d.models?.diabetes,hm=d.models?.heart;const label=m=>typeof m==="object"?((m.status||"ready")+(m.accuracy!=null?" • "+Math.round(m.accuracy*100)+"% validation":"")):String(m||"unknown");$("diabetesModel").textContent=label(dm);$("heartModel").textContent=label(hm);$("aiModel").textContent=d.chat==="openai"?"OpenAI":d.chat==="local-safe-assistant"?"Nexus local assistant":"Safe fallback";$("systemStatus").textContent="v"+d.version+" • live"}catch{$("systemStatus").textContent="API unavailable"}
+ try{
+  const d=await api("/health"),dm=d.models?.diabetes,hm=d.models?.heart;
+  const label=m=>typeof m==="object"?((m.status||"ready")+(m.accuracy!=null?" • "+Math.round(m.accuracy*100)+"% validation":"")):String(m||"unknown");
+  $("diabetesModel").textContent=label(dm);$("heartModel").textContent=label(hm);
+  $("aiModel").textContent=d.chat==="openai"?"OpenAI":d.chat==="local-safe-assistant"?"Nexus local assistant":"Safe fallback";
+  const storage=d.storage_backend||"unknown";
+  $("storageStatus").textContent=d.persistent_storage?storage+" · persistent":storage+" · local / ephemeral";
+  $("systemStatus").textContent="v"+d.version+" • live";
+ }catch{$("systemStatus").textContent="API unavailable";$("storageStatus").textContent="Unavailable"}
 }
 function payloadForMode(){
  if(mode==="simple")return{age:+$("age").value,glucose:+$("glucose").value,bp:+$("bp").value,bmi:+$("bmi").value};
