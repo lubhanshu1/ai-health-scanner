@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#050816">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://ai-health-backend-g329.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="description" content="AI Health Scanner — live health screening workspace">
 <title>AI Health Scanner — Nexus</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -44,6 +46,8 @@
     <div class="sidebar-label">TOOLS</div>
     <button type="button" id="refreshBtn" class="secondary">↻ Refresh live data</button>
     <button type="button" id="downloadBtn" class="secondary">▣ Report artifact</button>
+    <button type="button" id="exportDataBtn" class="secondary">⇩ Export my data</button>
+    <button type="button" id="deleteAccountBtn" class="danger">Delete account & data</button>
     <div class="sidebar-spacer"></div>
     <div class="system-card"><span class="live-dot"></span><div><strong>System online</strong><small id="systemStatus">Checking models…</small></div></div>
     <button type="button" id="logoutBtn" class="secondary">⇥ Logout</button>
@@ -159,6 +163,7 @@
   <div class="chat-disclaimer">Educational information only • not a diagnosis</div>
 </div>
 <button type="button" id="chatToggle" class="chat-toggle" aria-label="Open AI Health Assistant">✦</button>
+<script src="/api-config.js"></script>
 <script src="/script.js"></script>
 </body>
 </html>
