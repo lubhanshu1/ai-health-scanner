@@ -195,3 +195,16 @@ def test_login_rate_limit_returns_retry_after():
     limited = client.post("/login", json={"email": "nobody@example.com", "password": "wrong"})
     assert limited.status_code == 429
     assert int(limited.headers["Retry-After"]) >= 1
+
+
+def test_cors_allows_account_deletion_from_configured_frontend():
+    response = client.options(
+        "/account",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "DELETE",
+            "Access-Control-Request-Headers": "authorization,content-type",
+        },
+    )
+    assert response.status_code == 200
+    assert "DELETE" in response.headers.get("access-control-allow-methods", "")
